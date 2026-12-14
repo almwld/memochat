@@ -324,7 +324,7 @@ class CallService {
           'isAnswered': true,
           'acceptedAt': raw['acceptedAt'] ?? FieldValue.serverTimestamp(),
           'connectedAt': raw['connectedAt'] ?? FieldValue.serverTimestamp(),
-          'mediaStatus': 'connecting',
+          'mediaStatus': raw['mediaStatus'] ?? 'connecting',
           'mediaUpdatedAt': FieldValue.serverTimestamp(),
         });
 
