@@ -369,14 +369,54 @@ class CallService {
           throw StateError('يجب قبول المكالمة قبل تحديث حالة الوسائط');
         }
 
+        final participants = (raw['participants'] as List?)
+                ?.map((value) => value.toString())
+                .where((value) => value.isNotEmpty)
+                .toList() ??
+            <String>[
+              raw['callerId']?.toString() ?? '',
+              raw['receiverId']?.toString() ?? '',
+            ].where((value) => value.isNotEmpty).toList();
+        final uid = _uid();
+        if (!participants.contains(uid)) {
+          throw StateError('المستخدم ليس مشاركاً في هذه المكالمة');
+        }
+
+        // Keep one transport state per participant. The aggregate is only
+        // "connected" after both sides have joined the same LiveKit room.
+        final mediaByUser = raw['mediaStatusByUser'] is Map
+            ? Map<String, dynamic>.from(raw['mediaStatusByUser'] as Map)
+            : <String, dynamic>{};
+        final mediaErrorsByUser = raw['mediaErrorCodeByUser'] is Map
+            ? Map<String, dynamic>.from(raw['mediaErrorCodeByUser'] as Map)
+            : <String, dynamic>{};
+        mediaByUser[uid] = mediaStatus;
+        if (mediaStatus == 'failed') {
+          if (errorCode != null) mediaErrorsByUser[uid] = errorCode;
+        } else {
+          mediaErrorsByUser.remove(uid);
+        }
+
+        final allJoined = participants.isNotEmpty &&
+            participants.every((participant) =>
+                mediaByUser[participant] == 'connected');
+        final anyFailed = mediaErrorsByUser.isNotEmpty;
+        final aggregateStatus = allJoined
+            ? 'connected'
+            : anyFailed
+                ? 'failed'
+                : 'connecting';
+
         tx.update(ref, {
-          'mediaStatus': mediaStatus,
+          'mediaStatus': aggregateStatus,
+          'mediaStatusByUser': mediaByUser,
+          'mediaErrorCodeByUser': mediaErrorsByUser,
           'mediaUpdatedAt': FieldValue.serverTimestamp(),
-          if (mediaStatus == 'connected')
-            'mediaConnectedAt': FieldValue.serverTimestamp(),
-          if (mediaStatus == 'failed' && errorCode != null)
-            'mediaErrorCode': errorCode,
-          if (mediaStatus != 'failed') 'mediaErrorCode': FieldValue.delete(),
+          if (allJoined) 'mediaConnectedAt': FieldValue.serverTimestamp(),
+          if (anyFailed)
+            'mediaErrorCode': mediaErrorsByUser.values.first.toString()
+          else
+            'mediaErrorCode': FieldValue.delete(),
         });
       });
     });
