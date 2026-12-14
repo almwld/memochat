@@ -303,7 +303,11 @@ class CallService {
         if (!d.exists) throw StateError('المكالمة غير موجودة');
         final raw = d.data() ?? <String, dynamic>{};
         final status = raw['status']?.toString() ?? '';
-        if (status != CallStatus.calling.name && status != CallStatus.ringing.name) {
+        final alreadyAccepted =
+            status == CallStatus.connected.name && raw['isAnswered'] == true;
+        if (status != CallStatus.calling.name &&
+            status != CallStatus.ringing.name &&
+            !alreadyAccepted) {
           throw StateError('حالة المكالمة غير قابلة للقبول: $status');
         }
 
@@ -318,8 +322,8 @@ class CallService {
         tx.update(ref, {
           'status': CallStatus.connected.name,
           'isAnswered': true,
-          'acceptedAt': FieldValue.serverTimestamp(),
-          'connectedAt': FieldValue.serverTimestamp(),
+          'acceptedAt': raw['acceptedAt'] ?? FieldValue.serverTimestamp(),
+          'connectedAt': raw['connectedAt'] ?? FieldValue.serverTimestamp(),
           'mediaStatus': 'connecting',
           'mediaUpdatedAt': FieldValue.serverTimestamp(),
         });
