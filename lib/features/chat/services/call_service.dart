@@ -287,7 +287,7 @@ class CallService {
     _inCall=active; _current=active?id:null; if(!active) unawaited(CallSoundCoordinator.instance.stopForCall(id)); return c;
   }
 
-  /// Marks the call as answered without claiming the media session is connected.
+  /// Accepts the call at the signaling layer; LiveKit media is tracked separately.
   Future<void> acceptCall(String id) async {
     final registry = ActiveCallRegistry.instance;
     final activeId = registry.activeCallId;
