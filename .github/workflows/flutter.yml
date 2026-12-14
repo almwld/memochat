@@ -134,6 +134,28 @@ jobs:
           test -f android/settings.gradle
           test -f android/build.gradle
           echo "✅ Android scaffolding restored"
+
+          # Flutter 3.24.5 regenerates Android scaffolding and some Android
+          # library plugins (including LiveKit) may retain an older compileSdk.
+          # lStar is an Android 31+ framework attribute; align every Android
+          # subproject to API 35 before resource linking.
+          cat >> android/build.gradle <<'GRADLE'
+
+          subprojects { subproject ->
+              subproject.plugins.withId("com.android.library") {
+                  subproject.android {
+                      compileSdkVersion 35
+                  }
+              }
+              subproject.plugins.withId("com.android.application") {
+                  subproject.android {
+                      compileSdkVersion 35
+                  }
+              }
+          }
+          GRADLE
+          echo "✅ Android subprojects compileSdk aligned to 35"
+
           # Flutter create regenerates Gradle files; register/apply the Google Services plugin
           # so google-services.json is converted into Android Firebase resources.
           python3 - <<'PY'
