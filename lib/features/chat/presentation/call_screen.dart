@@ -231,6 +231,7 @@ class _CallScreenState extends State<CallScreen> {
         (u) {
           if (!mounted || u == null || ending) return;
           if (u.status == CallStatus.connected) {
+            timeout?.cancel();
             final d = u.connectedAt?.toDate();
             if (d != null) setConnectedAt(d);
             if (!joined) unawaited(join(u, currentUser));
@@ -320,9 +321,15 @@ class _CallScreenState extends State<CallScreen> {
         throw StateError('مكالمة أخرى نشطة');
       }
 
-      // Both sides request runtime media permissions only when joining the
-      // accepted call. The outgoing screen can ring while waiting without
-      // prompting early; incoming notification-answer paths are also covered.
+      // The call is already accepted. Track transport setup independently;
+      // failure here must never roll back callStatus=connected.
+      try {
+        await calls.markMediaStatus(c.id, 'connecting');
+      } catch (statusError) {
+        debugPrint('CALL MEDIA CONNECTING STATUS ERROR $statusError');
+      }
+
+      // Both sides request runtime media permissions only after acceptance.
       await live.ensureMediaPermissions(video: widget.isVideo);
       room = await live.startCall(
         roomName: roomName!,
