@@ -270,15 +270,15 @@ class _CallScreenState extends State<CallScreen> {
       ActiveCallRegistry.instance.unregister(callId ?? widget.callId);
       final failedCallId = callId ?? widget.callId;
       if (failedCallId != null) {
+        // A transport/setup failure must not undo the receiver's acceptance.
+        // Keep call status connected and expose the media failure separately.
         unawaited(
-          FirebaseFirestore.instance
-              .collection('calls')
-              .doc(failedCallId)
-              .update({
-                'status': 'ended',
-                'endedAt': FieldValue.serverTimestamp(),
-                'endedReason': 'livekit_failed',
-              })
+          calls
+              .markMediaStatus(
+                failedCallId,
+                'failed',
+                errorCode: e.runtimeType.toString(),
+              )
               .catchError((_) {}),
         );
       }
@@ -332,27 +332,14 @@ class _CallScreenState extends State<CallScreen> {
         isVideo: widget.isVideo,
       );
 
-      // The receiver is the first participant to establish media. Only after
-      // LiveKit is actually connected do we publish "connected" to Firestore.
-      // The caller waits for this state before joining, which removes the
-      // accept/join race and prevents duplicate LiveKit sessions.
-      if (!widget.isOutgoing) {
-        Object? lastError;
-        for (var attempt = 1; attempt <= 3; attempt++) {
-          try {
-            await calls.markConnected(c.id);
-            lastError = null;
-            break;
-          } catch (e) {
-            lastError = e;
-            if (attempt < 3) {
-              await Future<void>.delayed(
-                Duration(milliseconds: attempt * 400),
-              );
-            }
-          }
-        }
-        if (lastError != null) throw lastError;
+      // Call acceptance is already reflected in callStatus=connected.
+      // Track the actual LiveKit transport separately on both participants.
+      try {
+        await calls.markMediaStatus(c.id, 'connected');
+      } catch (statusError) {
+        // Media is already live; a transient Firestore status write must not
+        // tear down a working room.
+        debugPrint('CALL MEDIA STATUS UPDATE ERROR $statusError');
       }
 
       joined = true;
@@ -407,6 +394,15 @@ class _CallScreenState extends State<CallScreen> {
         debugPrint('CALL LIVEKIT CLEANUP $cleanupError');
       }
 
+      try {
+        await calls.markMediaStatus(
+          c.id,
+          'failed',
+          errorCode: e.runtimeType.toString(),
+        );
+      } catch (statusError) {
+        debugPrint('CALL MEDIA FAILURE STATUS ERROR $statusError');
+      }
       final friendly = _friendlyCallError(e);
       debugPrint('CALL LIVEKIT ERROR $e');
       if (mounted) {
