@@ -313,8 +313,15 @@ class CallService {
           throw StateError('لا يمكن قبول مكالمة ليست موجهة لهذا المستخدم');
         }
 
+        // Acceptance is the call-level connection milestone. Media setup
+        // proceeds independently and is tracked by mediaStatus.
         tx.update(ref, {
+          'status': CallStatus.connected.name,
           'isAnswered': true,
+          'acceptedAt': FieldValue.serverTimestamp(),
+          'connectedAt': FieldValue.serverTimestamp(),
+          'mediaStatus': 'connecting',
+          'mediaUpdatedAt': FieldValue.serverTimestamp(),
         });
 
         if (callerId.isNotEmpty && receiverId.isNotEmpty) {
@@ -323,7 +330,7 @@ class CallService {
             {
               'participants': [callerId, receiverId],
               'activeCallId': id,
-              'status': status,
+              'status': CallStatus.connected.name,
               'updatedAt': FieldValue.serverTimestamp(),
             },
             SetOptions(merge: true),
@@ -338,10 +345,18 @@ class CallService {
     await CallSoundCoordinator.instance.stopForCall(id);
   }
 
-  /// Moves the call to connected only after a LiveKit room is actually joined.
-  Future<void> markConnected(String id) async {
+  /// Updates the media transport independently from the accepted call state.
+  /// The call remains connected after acceptance even if LiveKit needs retry.
+  Future<void> markMediaStatus(
+    String id,
+    String mediaStatus, {
+    String? errorCode,
+  }) async {
+    const allowed = {'connecting', 'connected', 'failed'};
     final normalized = id.trim();
-    if (normalized.isEmpty) throw StateError('معرّف المكالمة فارغ');
+    if (normalized.isEmpty || !allowed.contains(mediaStatus)) {
+      throw StateError('حالة الوسائط أو معرّف المكالمة غير صالح');
+    }
 
     await _retry(() async {
       await _firestore.runTransaction((tx) async {
@@ -349,43 +364,31 @@ class CallService {
         final d = await tx.get(ref);
         if (!d.exists) throw StateError('المكالمة غير موجودة');
         final raw = d.data() ?? <String, dynamic>{};
-        final status = raw['status']?.toString() ?? '';
-        final answered = raw['isAnswered'] == true;
-        final callerId = raw['callerId']?.toString() ?? '';
-        final receiverId = raw['receiverId']?.toString() ?? '';
-
-        if (status == CallStatus.connected.name) return;
-        if (status != CallStatus.calling.name && status != CallStatus.ringing.name) {
-          throw StateError('المكالمة لم تعد قابلة للاتصال: $status');
-        }
-        if (!answered && receiverId == _uid()) {
-          throw StateError('لا يمكن تسجيل الاتصال قبل قبول المكالمة');
+        if (raw['status'] != CallStatus.connected.name ||
+            raw['isAnswered'] != true) {
+          throw StateError('يجب قبول المكالمة قبل تحديث حالة الوسائط');
         }
 
         tx.update(ref, {
-          'status': CallStatus.connected.name,
-          'isAnswered': true,
-          'connectedAt': FieldValue.serverTimestamp(),
+          'mediaStatus': mediaStatus,
+          'mediaUpdatedAt': FieldValue.serverTimestamp(),
+          if (mediaStatus == 'connected')
+            'mediaConnectedAt': FieldValue.serverTimestamp(),
+          if (mediaStatus == 'failed' && errorCode != null)
+            'mediaErrorCode': errorCode,
+          if (mediaStatus != 'failed') 'mediaErrorCode': FieldValue.delete(),
         });
-
-        if (callerId.isNotEmpty && receiverId.isNotEmpty) {
-          tx.set(
-            _firestore.collection('callLocks').doc(_lockId(callerId, receiverId)),
-            {
-              'participants': [callerId, receiverId],
-              'activeCallId': normalized,
-              'status': CallStatus.connected.name,
-              'updatedAt': FieldValue.serverTimestamp(),
-            },
-            SetOptions(merge: true),
-          );
-        }
       });
     });
 
     _inCall = true;
     _current = normalized;
   }
+
+  /// Backward-compatible alias: this now records media connectivity only.
+  @Deprecated('Use markMediaStatus(id, "connected")')
+  Future<void> markConnected(String id) =>
+      markMediaStatus(id, 'connected');
 
   Future<void> rejectCall(String id) async { final c=await _state(id:id,allowed:const[CallStatus.calling,CallStatus.ringing],data:{'status':CallStatus.rejected.name,'endedAt':FieldValue.serverTimestamp()},active:false); await CallSoundCoordinator.instance.stopForCall(id); unawaited(NotificationService().cancelIncomingCallNotification(id)); if (c != null) unawaited(_timeline(chatId:c.chatId,callId:id,text:'تم رفض المكالمة',status:CallStatus.rejected.name,type:c.type)); }
   Future<void> markBusy(String id) async { final c=await _state(id:id,allowed:const[CallStatus.calling,CallStatus.ringing],data:{'status':CallStatus.busy.name,'endedAt':FieldValue.serverTimestamp(),'busyReason':'receiver_in_call','metadata.busyReason':'receiver_in_call'},active:false,ignore:true); await CallSoundCoordinator.instance.stopForCall(id); unawaited(NotificationService().cancelIncomingCallNotification(id)); if (c != null) unawaited(_timeline(chatId:c.chatId,callId:id,text:'المستخدم مشغول بمكالمة أخرى',status:CallStatus.busy.name,type:c.type)); }
