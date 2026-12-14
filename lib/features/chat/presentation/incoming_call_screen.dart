@@ -78,12 +78,9 @@ class _IncomingCallScreenState extends State<IncomingCallScreen>
       return;
     }
 
-    // Another device/UI owner already answered the call. While this screen's
-    // own Accept action is in progress, Firestore immediately emits
-    // isAnswered=true; closing here would pop this route while _accept is
-    // pushing CallScreen, racing navigation and preventing the receiver from
-    // joining LiveKit. Let _accept finish its permission + navigation flow.
-    if (call.isAnswered && !_busy && call.status != CallStatus.connected) {
+    // Another device/UI owner already accepted the call. Keep this route
+    // only while its own Accept flow is navigating to CallScreen.
+    if (call.isAnswered && !_busy) {
       unawaited(_closeWithoutAction());
     }
   }
@@ -117,7 +114,12 @@ class _IncomingCallScreenState extends State<IncomingCallScreen>
       final cameraGranted =
           !widget.isVideo || statuses[Permission.camera]?.isGranted == true;
       if (!microphoneGranted || !cameraGranted) {
-        await _calls.rejectCall(widget.callId);
+        await _calls.markMediaStatus(
+          widget.callId,
+          'failed',
+          errorCode: 'media_permission_denied',
+        );
+        await _calls.endCall(widget.callId);
         throw StateError(
           widget.isVideo
               ? 'تم رفض صلاحية الكاميرا أو الميكروفون'
