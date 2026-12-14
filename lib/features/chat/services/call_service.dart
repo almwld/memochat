@@ -121,14 +121,20 @@ class CallService {
       },
       body: jsonEncode(<String, dynamic>{'callId': callId}),
     ).timeout(const Duration(seconds: 12));
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      String? serverCode;
-      try {
-        final body = jsonDecode(response.body);
-        if (body is Map) serverCode = body['code']?.toString();
-      } catch (_) {
-        // Do not expose arbitrary server response bodies to the UI.
+    String? serverCode;
+    var deliveryConfirmed = false;
+    try {
+      final body = jsonDecode(response.body);
+      if (body is Map) {
+        serverCode = body['code']?.toString();
+        deliveryConfirmed = body['success'] == true && body['sent'] == true;
       }
+    } catch (_) {
+      // A malformed/empty response must never be treated as a delivered ring.
+    }
+    if (response.statusCode < 200 ||
+        response.statusCode >= 300 ||
+        !deliveryConfirmed) {
       final suffix = serverCode == null ? '' : ' ($serverCode)';
       throw Exception(
         'فشل إرسال إشعار المكالمة: HTTP ${response.statusCode}$suffix',
@@ -230,11 +236,39 @@ class CallService {
     try {
       await _notifyIncomingCall(callId: id);
     } catch (e) {
+      // Roll back both the call document and its pair lock atomically. A
+      // failed FCM wake-up must not leave either participant blocked by a
+      // phantom active call.
       try {
-        await ref.update({'status': CallStatus.cancelled.name, 'endedAt': FieldValue.serverTimestamp(), 'endedReason': 'notify_failed'});
+        await _firestore.runTransaction((tx) async {
+          final current = await tx.get(ref);
+          if (!current.exists) return;
+          final currentData = current.data() ?? <String, dynamic>{};
+          final currentStatus = currentData['status']?.toString() ?? '';
+          if (currentStatus != CallStatus.calling.name &&
+              currentStatus != CallStatus.ringing.name) {
+            return;
+          }
+          tx.update(ref, {
+            'status': CallStatus.cancelled.name,
+            'endedAt': FieldValue.serverTimestamp(),
+            'endedReason': 'notify_failed',
+          });
+          tx.set(lockRef, {
+            'participants': [uid, receiverId],
+            'activeCallId': null,
+            'status': CallStatus.cancelled.name,
+            'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
+        });
       } catch (cleanupError) {
         debugPrint('CALL NOTIFY CLEANUP ERROR: $cleanupError');
       }
+      if (_current == id) {
+        _inCall = false;
+        _current = null;
+      }
+      ActiveCallRegistry.instance.unregister(id);
       rethrow;
     }
     unawaited(_timeline(chatId:normalizedChatId,callId:id,text:type == CallType.video ? 'بدء مكالمة فيديو' : 'بدء مكالمة صوتية',status:CallStatus.calling.name,type:type));
